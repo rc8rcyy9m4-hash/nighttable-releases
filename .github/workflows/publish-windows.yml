@@ -1,0 +1,53 @@
+name: Publish Windows release
+run-name: Publish Windows ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Windows release tag
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Publish the prepared release
+        shell: bash
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a Windows version tag such as v0.5.222."
+            exit 1
+          fi
+          release=$(gh release view "$TAG" --json isDraft,assets,url)
+          if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+            jq -r .url <<< "$release"
+            exit 0
+          fi
+          version="${TAG#v}"
+          for name in "nighttable-$version.zip" release.manifest release.manifest.sig "NightTable-Windows-Setup-$version.zip"; do
+            if ! jq -e --arg name "$name" '.assets | any(.name == $name and .size > 0)' <<< "$release" > /dev/null; then
+              echo "::error::Missing release asset $name"
+              exit 1
+            fi
+          done
+          latest=$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          if [[ -n "$latest" && $(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1) != "$TAG" ]]; then
+            echo "::error::$TAG is older than the current release $latest."
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false --latest
+          jq -r .url <<< "$release"
